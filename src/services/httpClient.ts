@@ -14,7 +14,7 @@ export const httpClient = axios.create({
 // 请求拦截器：自动添加 token
 httpClient.interceptors.request.use(
   (config) => {
-    const token = localStorage.getItem('token')
+    const token = sessionStorage.getItem('token')
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
