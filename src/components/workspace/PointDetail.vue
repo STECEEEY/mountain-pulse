@@ -1,3 +1,4 @@
+
 <template>
   <div class="point-detail">
     <!-- 基本信息 -->
@@ -195,6 +196,7 @@ import { ref, watch, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { Download, Printer, Share } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import * as echarts from 'echarts'
+  import { API_BASE } from '@/services/apiBase'
 
 const props = defineProps<{
   point: {
@@ -237,7 +239,7 @@ const disastersLoading = ref(false)
 const searchRadius = ref(5)
 
 // API 配置
-const RAINFALL_API = '/api/rainfall'
+const RAINFALL_API = `${API_BASE}/rainfall`
 
 const lastUpdateTime = computed(() => {
   return new Date().toLocaleString('zh-CN')
