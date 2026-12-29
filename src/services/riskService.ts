@@ -1,5 +1,5 @@
 // services/riskService.ts - 确保已正确导入类型
-
+import { API_BASE } from './apiBase'
 import type {
   DeformationResponse,
   FeatureImportance,
@@ -36,7 +36,7 @@ export const riskService = {
   
   // 形变数据 API（通过 Vercel 代理）
   async loadDeformationData(lat: number, lng: number) {
-    const url = `/api/deformation/query?lat=${lat}&lng=${lng}`
+    const url = `${API_BASE}/deformation/query?lat=${lat}&lng=${lng}`
     console.log('形变请求URL:', url)
     
     const response = await fetch(url)
