@@ -30,7 +30,7 @@ httpClient.interceptors.response.use(
     // 401 未认证，跳转登录页
     if (error.response?.status === 401) {
       localStorage.removeItem('token')
-      window.location.href = '/login'
+      window.location.href = '/#/login'
     }
     
     const message = error?.response?.data?.error || error?.message || '请求失败'
