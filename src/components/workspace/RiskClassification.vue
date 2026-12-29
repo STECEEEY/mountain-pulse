@@ -374,7 +374,7 @@ const loadSurroundingData = async () => {
   console.log(`📍 中心点: ${props.point.lng}, ${props.point.lat}`)
   
   try {
-    const baseUrl = '/geodata'
+    const baseUrl = import.meta.env.VITE_GEO_BASE ?? '/geodata'
     const center = { lng: props.point.lng, lat: props.point.lat }
     
     const buildingRadius = 0.05   // 约5.5公里
