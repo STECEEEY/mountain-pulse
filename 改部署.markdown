@@ -100,3 +100,393 @@ const baseURL = import.meta.env.VITE_API_BASE_URL || '/api'
 这次问题虽然看起来是"404"，但根因其实是**一个下划线**。排查的关键在于：**加日志确认变量值 → 全局搜索找不一致 → 统一修复**。这个思路以后遇到任何"配置没生效"的问题都能用。
 
 ---
+
+还有我们刚刚主要做了这几件事：
+
+## 1. 在阿里云 Nginx/宝塔环境里配好了两个 API 反向代理
+
+你之前用 `grep` 找不到站点配置，是因为站点配置不在主 `nginx.conf`，而在：
+
+```text
+/www/server/panel/vhost/nginx/
+```
+
+最终确认对外 80 端口走的是：
+
+```text
+/www/server/panel/vhost/nginx/127.0.0.1.conf
+```
+
+加了两条规则：
+
+```nginx
+location /api/deformation/ {
+    proxy_pass http://127.0.0.1:8000;
+}
+
+location /api/rainfall/ {
+    proxy_pass http://127.0.0.1:5000;
+}
+```
+
+解决了：
+
+```text
+http://47.102.147.118/api/deformation/query  -> 本机 Python :8000
+http://47.102.147.118/api/rainfall/point     -> 本机 Python :5000
+```
+
+已经用 `curl` 验证成功，返回了正常 JSON，说明变形数据接口和降雨数据接口都通了。
+
+## 2. 处理了一堆操作层面的坑
+
+过程中解决了这些问题：
+
+- 一开始 `ls /www/server/panel/vhost/nginx/` 报 `permission denied`  
+  解决：切到 root 后操作。
+
+- `vim` 不知道怎么保存退出  
+  解决：`Esc` 后 `:wq`。
+
+- `vim` 崩溃残留 swap 文件，出现 `E325 ATTENTION`  
+  解决：恢复后保存，再删除 `.swp`。
+
+- 配置被恢复坏，出现：
+  ```text
+  "location" directive is not allowed here
+  ```
+  原因：`location` 被放到了 `server {}` 外面。  
+  解决：从备份恢复，并确认 `location` 必须放在 `server { ... }` 里面。
+
+## 3. 顺手提醒了一个安全问题
+
+你贴了 `/opt/disaster-backend/.env`，里面有：
+
+```text
+DB_PASSWORD
+JWT_SECRET
+DASHSCOPE_API_KEY
+```
+
+这个要注意：  
+`DASHSCOPE_API_KEY` 已经暴露在聊天记录里，建议去阿里云百炼/DashScope 控制台重置；`JWT_SECRET` 和数据库密码也建议换掉。至少先执行：
+
+```bash
+chmod 600 /opt/disaster-backend/.env
+```
+
+## 4. 排查“周边设施都是 0”的问题
+
+现象：
+
+```text
+/geodata/roads.geojson 404
+/geodata/railways.geojson 404
+/geodata/building.geojson 404
+```
+
+最后发现两个关键点：
+
+### 服务器上文件其实在：
+
+```text
+/data/geodata/
+```
+
+但 Nginx 站点 root 是：
+
+```nginx
+root /www/wwwroot/wordpress;
+```
+
+所以浏览器访问 `/geodata/...` 时实际找的是：
+
+```text
+/www/wwwroot/wordpress/geodata/...
+```
+
+不是 `/data/geodata/...`。
+
+### 解决服务器侧 404
+
+加了：
+
+```nginx
+location /geodata/ {
+    alias /data/geodata/;
+}
+```
+
+之后服务器本机验证已经通：
+
+```bash
+curl -I http://47.102.147.118/geodata/roads.geojson
+```
+
+返回：
+
+```text
+HTTP/1.1 200 OK
+Content-Length: 63692763
+```
+
+说明阿里服务器这边的 geojson 静态文件服务已经好了。
+
+## 5. 但最后定位到真正卡点：前端域名不对
+
+你在浏览器控制台执行后得到：
+
+```text
+location.origin = https://www.mountainpulse.xyz
+fetch('/geodata/roads.geojson')
+实际请求的是 https://www.mountainpulse.xyz/geodata/roads.geojson
+返回 404
+```
+
+也就是说：  
+**浏览器请求的是 `www.mountainpulse.xyz`，不是阿里 `47.102.147.118`。**
+
+所以现在服务器上 `47.102.147.118/geodata/...` 已经 200，但前端页面用的是 `www.mountainpulse.xyz`，这个域名还没能提供 `/geodata/...`，因此周边设施还是加载不出来。
+
+## 当前状态
+
+已经解决：
+
+- Python 后端 `:8000`、`:5000` 反代成功；
+- 变形 API `/api/deformation/` 成功；
+- 降雨 API `/api/rainfall/` 成功；
+- 阿里服务器上 `/geodata/roads.geojson` 已能 200 返回。
+
+还没完全解决：
+
+- `https://www.mountainpulse.xyz/geodata/...` 仍然 404，因为前端域名不是阿里这个源。
+
+## 下一步二选一
+
+### 方案 A：最快
+把三个 geojson 放进前端项目：
+
+```text
+public/geodata/
+```
+
+重新部署到 `www.mountainpulse.xyz` 当前平台。  
+缺点：文件很大，`roads.geojson` 60MB，会耗 Render/Vercel 流量。
+
+### 方案 B：更推荐
+新增子域名：
+
+```text
+geo.mountainpulse.xyz A 记录 -> 47.102.147.118
+```
+
+在阿里宝塔给这个子域名配 SSL，然后前端改成：
+
+```js
+const GEO_BASE = "https://geo.mountainpulse.xyz";
+```
+
+这样大文件走阿里云，不走 Render/Vercel 静态流量，也避免 HTTPS 页面请求 HTTP 的 Mixed Content 问题。
+和好的，我帮你把这次排查的完整过程梳理一遍。核心问题是**前端从 Vercel 迁到 Render 后，原有的 Vercel Serverless 代理架构失效，同时阿里云服务器上的两个 Python 数据服务没有启动、Nginx 也没配转发**。
+
+---
+
+## 一、问题现象
+
+前端部署在 Render 后，地图页面看不到形变数据、降雨数据，大模型调用也异常。浏览器控制台报：
+
+```
+形变请求URL: /api/deformation/query?lat=...&lng=...
+Failed to load resource: 404
+```
+
+---
+
+## 二、根因定位（分四层）
+
+### 1. 前端请求用了相对路径
+
+`riskService.ts` 和 `aiService.ts` 里写的都是：
+
+```ts
+fetch('/api/deformation/query?...')
+axios.post('/api/ai-proxy', ...)
+```
+
+这些是 Vercel 全栈架构下的相对路径，原本由 Vercel 同域 Serverless Function 承接。前端搬到 Render 后，相对路径打到 Render 自己，Render 没有这些接口，直接 404。
+
+### 2. Render 侧没有把 `/api/*` 真正转发到阿里云
+
+Render Static Site 的 Rewrite 规则虽然配了 `/api/* → http://47.102.147.118/api/*`，但需要确认规则生效且覆盖所有接口路径。
+
+### 3. 阿里云 Nginx 没有 `/api` 反向代理
+
+`/www/server/panel/vhost/nginx/` 下只有宝塔默认文件，没有站点配置。公网请求 `http://47.102.147.118/api/...` 落到 Nginx 默认 404 页面（宝塔 404）。
+
+### 4. 阿里云上的两个 Python 数据服务根本没启动
+
+- 形变服务：`/root/insar_api/deformation_api.py`（FastAPI，8000 端口）
+- 降雨服务：`/data/rainfall_api/rainfall_api.py`（Flask，5000 端口）
+
+`ps aux` 里没有这两个进程，`ss -tlnp` 也没有 8000/5000 在监听。
+
+另外，3000 端口的 Node 后端（`/opt/disaster-backend/dist/index.js`）只挂了 `/api/auth` 和 `/ai`，**没有 `deformation` 路由**——形变数据原本就不该由这个 Node 后端提供，而是由独立的 Python 服务提供。
+
+---
+
+## 三、解决步骤
+
+### 第一步：找到数据和服务代码
+
+```bash
+sudo find / -iname "*deformation*" -o -iname "*insar*" 2>/dev/null | grep -v node_modules
+# 找到 /root/insar_api/deformation_api.py
+
+sudo find / -name "rainfall_api.py" 2>/dev/null
+# 找到 /data/rainfall_api/rainfall_api.py
+```
+
+### 第二步：以 root 身份启动两个 Python 服务
+
+`/root` 目录权限是 `dr-xr-x---`，`admin` 用户进不去，必须先切 root：
+
+```bash
+sudo su -
+cd /root/insar_api
+nohup python -m uvicorn deformation_api:app --host 0.0.0.0 --port 8000 > /root/insar_api/deformation.log 2>&1 &
+
+nohup python /data/rainfall_api/rainfall_api.py > /data/rainfall_api/rainfall.log 2>&1 &
+```
+
+第一次启动失败（`Exit 1`），看日志发现是 conda base 环境缺包：
+
+- 形变：`ModuleNotFoundError: No module named 'h5py'`
+- 降雨：`ModuleNotFoundError: No module named 'flask'`
+
+补装依赖（注意用 conda 的 `python` 而不是系统 `python3`）：
+
+```bash
+python -m pip install h5py numpy scipy flask flask-cors
+```
+
+重新启动后验证：
+
+```bash
+ss -tlnp | grep -E "8000|5000"
+curl http://127.0.0.1:8000/docs
+curl http://127.0.0.1:5000/api/health
+```
+
+两个服务都正常监听，降雨 `/api/health` 返回 8 个年份的 `.nc` 文件全部存在（各 924.6MB）。
+
+### 第三步：确认路由路径对齐
+
+```bash
+grep -n "@app\." /root/insar_api/deformation_api.py
+```
+
+输出：
+
+```
+@app.get("/")
+@app.get("/api/deformation/info")
+@app.get("/api/deformation/query")
+```
+
+和前端 `riskService.ts` 请求的 `/api/deformation/query` 完全一致。
+
+### 第四步：配置阿里云 Nginx 反向代理
+
+因为宝塔面板里没有创建过站点，`/www/server/panel/vhost/nginx/` 下没有站点配置，需要手动写一个 `api-proxy.conf`：
+
+```nginx
+server {
+    listen 80;
+    server_name 47.102.147.118;
+
+    location /api/deformation/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /api/rainfall/ {
+        proxy_pass http://127.0.0.1:5000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /api/auth/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location /ai/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+注意 `proxy_pass` 结尾**不加斜杠**，因为后端路由本身带 `/api/...` 前缀，需要原样透传。
+
+然后：
+
+```bash
+nginx -t && nginx -s reload
+```
+
+### 第五步：Render 侧配置 Rewrite
+
+Render 控制台 → Static Site → Redirects/Rewrites：
+
+| Source | Destination | Action |
+|---|---|---|
+| `/api/*` | `http://47.102.147.118/api/*` | Rewrite |
+
+这条规则必须放在 SPA fallback（`/* → /index.html`）之前。
+
+### 第六步：验证登录
+
+登录失败一度以为是链路问题，实际排查发现：
+
+```bash
+curl -X POST http://127.0.0.1:3000/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"朱北辰","password":"..."}'
+```
+
+后端返回 200 和 token，说明数据库、密码校验、路由全部正常。最终发现是**登录时自己输错了用户名**，不是系统问题。
+
+---
+
+## 四、最终架构
+
+```
+浏览器 (Render: https://www.mountainpulse.xyz)
+   │  /api/* 相对路径
+   ▼
+Render Rewrite → http://47.102.147.118/api/*
+   │
+   ▼
+阿里云 Nginx (80 端口)
+   ├─ /api/deformation/ → 127.0.0.1:8000 (FastAPI, 形变 HDF5)
+   ├─ /api/rainfall/    → 127.0.0.1:5000 (Flask, 降雨 NC)
+   ├─ /api/auth/        → 127.0.0.1:3000 (Node Express, 认证)
+   └─ /ai/              → 127.0.0.1:3000 (Node Express, AI 路由)
+```
+
+---
+
+## 五、需要留意的后续事项
+
+1. **两个 Python 服务是 `nohup` 手动启动的**，服务器重启后不会自动恢复，建议用 systemd 或 PM2 托管。
+2. **`.env` 里的数据库密码、测试账号密码已在对话中暴露**，建议重置。
+3. **HTTPS → HTTP 混合内容风险**：前端是 HTTPS，后端是 HTTP，部分浏览器可能拦截。长期建议给阿里云 Nginx 配 SSL 证书（可用子域名如 `api.mountainpulse.xyz` 指向 47.102.147.118）。
+4. **`/api/ai-proxy` 路径**：前端 `aiService.ts` 请求的是 `/api/ai-proxy`，但 Node 后端挂的是 `/ai`。如果 AI 分析仍然降级到 mock，需要确认这条路径是否已对齐，或在 Nginx 加一条 `/api/ai-proxy` 的转发规则。
