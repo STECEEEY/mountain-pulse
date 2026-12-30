@@ -1,0 +1,105 @@
+恭喜搞定！这次排查过程挺典型的，帮你完整梳理一遍，以后遇到类似问题可以直接套用这个思路。
+
+---
+
+## 一、问题现象
+
+前端部署到 Render 后，所有接口请求都返回 **404**：
+- 形变数据：`/api/deformation/query` → 404
+- 登录相关：`/api/auth/login`、`/api/auth/me` → 404
+
+请求全都打在 `www.mountainpulse.xyz` 域名下，而不是预期的 `api.mountainpulse.xyz`。
+
+---
+
+## 二、根本原因
+
+**环境变量名拼写不一致**，导致 Vite 构建时读不到变量值，走了兜底逻辑。
+
+| 位置 | 写的名字 | 结果 |
+|---|---|---|
+| Render 环境变量 | `VITE_API_BASE_URL` | 配置正确 |
+| `apiBase.ts`（形变用） | `VITE_API_BASE_URL` | ✅ 能读到 |
+| `httpClient.ts`（登录用） | `VITE_API_BASE` | ❌ 少了 `_URL`，读到 `undefined` |
+
+Vite 的规则是：构建时把 `import.meta.env.VITE_XXX` **静态替换**成字符串。变量名对不上 → 静默变成 `undefined` → `|| '/api'` 兜底生效 → 请求变成相对路径，打在 `www` 域名上 → 404。
+
+**关键点**：代码部署上去了（文件哈希变了），但变量没进包。这是两件事。
+
+---
+
+## 三、排查思路（可复用的方法论）
+
+### 第 1 步：看完整 URL，判断问题在前端还是后端
+
+Network 面板里看请求的 **完整 Request URL**：
+- 是 `www.mountainpulse.xyz/api/...` → 前端路径拼错了，问题在前端
+- 是 `api.mountainpulse.xyz/api/...` → 前端对了，问题在后端/Nginx
+
+这次是前者，直接锁定前端。
+
+### 第 2 步：加日志，确认变量到底进没进包
+
+在代码里临时加一行：
+```ts
+console.log('🔥 API_BASE =', API_BASE, '| raw =', import.meta.env.VITE_API_BASE_URL)
+```
+
+部署后看 Console：
+- `raw = undefined` → 变量名没对上，或没配进 Render
+- 打印出正确值 → 变量进去了，问题在别处
+
+这次看到 `raw = undefined`，直接定位到变量问题。
+
+### 第 3 步：全局搜索，找出所有用到变量的地方
+
+```bash
+grep -rn "VITE_API_BASE\|baseURL\|axios.create" src/ --include=*.ts
+```
+
+发现 `httpClient.ts` 里写的是 `VITE_API_BASE`（少了 `_URL`），和 Render 里的名字对不上。
+
+### 第 4 步：统一变量名，重新部署
+
+把 `httpClient.ts` 里的变量名改成 `VITE_API_BASE_URL`，和 Render 保持一致，push 后等 Render 真正 rebuild 完成。
+
+---
+
+## 四、最终修复
+
+**`src/services/httpClient.ts`**：
+```ts
+// 改前
+const baseURL = import.meta.env.VITE_API_BASE || '/api'
+
+// 改后
+const baseURL = import.meta.env.VITE_API_BASE_URL || '/api'
+```
+
+改完重新部署，所有请求正确指向 `https://api.mountainpulse.xyz/api/...`，形变数据和登录功能全部恢复正常。
+
+---
+
+## 五、这次踩的坑 & 经验总结
+
+| 坑 | 教训 |
+|---|---|
+| 变量名差一个 `_URL`，Vite 静默忽略不报错 | Vite 的 `VITE_` 变量是构建时静态替换，名字错了不报错，只会变 `undefined` |
+| 以为"代码部署了 = 变量也进去了" | 代码和变量是两回事，必须单独验证变量有没有进包 |
+| 多个文件各自读环境变量，容易写不一致 | 建议统一封装一个 `apiBase.ts`，所有地方复用同一个常量，避免拼写不一致 |
+| 只看报错不看完整 URL | 完整 Request URL 是定位问题的第一手证据，先看它再猜 |
+
+---
+
+## 六、以后可以做的优化
+
+1. **统一封装**：所有 axios 实例都从 `apiBase.ts` 导入 `API_BASE`，不要各自读 `import.meta.env`
+2. **加启动日志**：生产环境保留一行 `console.log('API_BASE:', API_BASE)`，出问题一眼就能看出来
+3. **CI 检查**：在构建脚本里加一步，检查 `VITE_API_BASE_URL` 是否存在，不存在就直接报错，避免静默失败
+
+---
+
+这次问题虽然看起来是"404"，但根因其实是**一个下划线**。排查的关键在于：**加日志确认变量值 → 全局搜索找不一致 → 统一修复**。这个思路以后遇到任何"配置没生效"的问题都能用。
+
+---
+需要我帮你起草一份具体的CI构建脚本配置代码，直接检查环境变量是否存在吗？
