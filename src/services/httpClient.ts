@@ -1,7 +1,7 @@
 import axios from 'axios'
 
 // 从环境变量读取API地址
-const baseURL = import.meta.env.VITE_API_BASE || '/api'
+const baseURL = import.meta.env.VITE_API_BASE_URL || '/api'
 
 export const httpClient = axios.create({
   baseURL,
